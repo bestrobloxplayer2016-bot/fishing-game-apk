@@ -7,10 +7,12 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.media.AudioManager;
-import android.media.ToneGenerator;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
@@ -44,12 +46,12 @@ public class MainActivity extends Activity {
     }
 
     enum Species {
-        CLOWNFISH("Clownfish", true, 0, 100, 25f, 34f, Color.parseColor("#FF7043")),
-        TUNA("Blue Tuna", true, 0, 200, 40f, 44f, Color.parseColor("#29B6F6")),
-        GOLDEN_CARP("Golden Carp", true, 0, 450, 55f, 42f, Color.parseColor("#FFD54F")),
-        JELLYFISH("Jellyfish", false, 60f, -50, 10f, 36f, Color.parseColor("#F48FB1")),
-        OLD_BOOT("Old Boot", false, 60f, -50, 0f, 34f, Color.parseColor("#6D4C41")),
-        PUFFERFISH("Pufferfish", false, 300f, -150, 5f, 40f, Color.parseColor("#DCE775"));
+        CLOWNFISH("Clownfish", true, 0f, 100, 25f, 34f, 0xFFFF6D00, 0xFFFFAB40),
+        TUNA("Blue Tuna", true, 0f, 220, 40f, 46f, 0xFF0277BD, 0xFF81D4FA),
+        GOLDEN_CARP("Golden Carp", true, 0f, 500, 60f, 44f, 0xFFFF8F00, 0xFFFFE57F),
+        JELLYFISH("Jellyfish", false, 60f, -50, 10f, 36f, 0xFFAD1457, 0xFFF48FB1),
+        OLD_BOOT("Old Boot", false, 60f, -50, 0f, 34f, 0xFF3E2723, 0xFF795548),
+        PUFFERFISH("Pufferfish", false, 300f, -150, 5f, 40f, 0xFF9E9D24, 0xFFF0F4C3);
 
         final String label;
         final boolean safe;
@@ -57,43 +59,56 @@ public class MainActivity extends Activity {
         final int points;
         final float hungerGain;
         final float size;
-        final int color;
+        final int darkColor;
+        final int lightColor;
 
-        Species(String label, boolean safe, float sickSeconds, int points, float hungerGain, float size, int color) {
-            this.label = label;
-            this.safe = safe;
-            this.sickSeconds = sickSeconds;
-            this.points = points;
-            this.hungerGain = hungerGain;
-            this.size = size;
-            this.color = color;
+        Species(String l, boolean s, float sec, int pts, float hg, float sz, int dc, int lc) {
+            label = l;
+            safe = s;
+            sickSeconds = sec;
+            points = pts;
+            hungerGain = hg;
+            size = sz;
+            darkColor = dc;
+            lightColor = lc;
         }
     }
 
     static class Fish {
         Species type;
-        float x, y, speed;
-        boolean facingRight;
+        float x, y, speed, phase;
+        boolean right;
 
-        Fish(Species type, float x, float y, float speed, boolean facingRight) {
-            this.type = type;
+        Fish(Species t, float x, float y, float sp, boolean r, float ph) {
+            type = t;
             this.x = x;
             this.y = y;
-            this.speed = speed;
-            this.facingRight = facingRight;
+            speed = sp;
+            right = r;
+            phase = ph;
+        }
+    }
+
+    static class Bubble {
+        float x, y, r, speed;
+        Bubble(float x, float y, float r, float sp) {
+            this.x = x;
+            this.y = y;
+            this.r = r;
+            speed = sp;
         }
     }
 
     static class GameView extends SurfaceView implements Runnable {
-        private Thread gameThread;
+        private Thread thread;
         private volatile boolean playing;
         private final SurfaceHolder holder;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
-        private final Random random = new Random();
-        private ToneGenerator toneGen;
+        private final Random rng = new Random();
 
         private final List<Fish> fishes = new ArrayList<>();
+        private final List<Bubble> bubbles = new ArrayList<>();
         private final List<Species> rawBag = new ArrayList<>();
         private final List<Species> cookedBag = new ArrayList<>();
 
@@ -103,45 +118,68 @@ public class MainActivity extends Activity {
         private String sickReason = "";
 
         private boolean lineCast = false;
-        private float bobberX, bobberY;
-        private Fish hookedFish = null;
+        private float bobberX, bobberY, rippleRadius = 0f;
+        private Fish hooked = null;
 
-        private boolean isCooking = false;
-        private float cookProgress = 0f;
-        private Species cookingSpecies = null;
+        private boolean cooking = false;
+        private float cookProg = 0f;
+        private Species cookItem = null;
 
-        private String statusText = "Tap shallow or deep water to cast!";
-        private long lastTime = System.currentTimeMillis();
-        private float animTime = 0f;
+        private String status = "Tap anywhere in the ocean to cast your line!";
+        private long lastMs = System.currentTimeMillis();
+        private float time = 0f;
 
         private final RectF cookBtn = new RectF();
+        private final RectF tossBtn = new RectF();
         private final RectF eatBtn = new RectF();
 
-        public GameView(Context context) {
-            super(context);
+        public GameView(Context ctx) {
+            super(ctx);
             holder = getHolder();
-            try {
-                toneGen = new ToneGenerator(AudioManager.STREAM_MUSIC, 75);
-            } catch (Exception ignored) {}
         }
 
-        private void playBeep(int tone, int ms) {
-            try {
-                if (toneGen != null) toneGen.startTone(tone, ms);
-            } catch (Exception ignored) {}
+        private void playTone(final double freqHz, final int durationMs) {
+            new Thread(() -> {
+                try {
+                    int rate = 22050;
+                    int count = (rate * durationMs) / 1000;
+                    short[] buf = new short[count];
+                    for (int i = 0; i < count; i++) {
+                        double env = 1.0 - ((double) i / count);
+                        buf[i] = (short) (Math.sin(2.0 * Math.PI * i * freqHz / rate) * 12000 * env);
+                    }
+                    AudioTrack track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build())
+                        .setBufferSizeInBytes(buf.length * 2)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build();
+                    track.write(buf, 0, buf.length);
+                    track.play();
+                    Thread.sleep(durationMs + 30);
+                    track.release();
+                } catch (Throwable ignored) {}
+            }).start();
         }
 
         public void resume() {
             playing = true;
-            lastTime = System.currentTimeMillis();
-            gameThread = new Thread(this);
-            gameThread.start();
+            lastMs = System.currentTimeMillis();
+            thread = new Thread(this);
+            thread.start();
         }
 
         public void pause() {
             playing = false;
             try {
-                if (gameThread != null) gameThread.join();
+                if (thread != null) thread.join();
             } catch (InterruptedException ignored) {}
         }
 
@@ -149,61 +187,41 @@ public class MainActivity extends Activity {
         public void run() {
             while (playing) {
                 long now = System.currentTimeMillis();
-                float dt = Math.min((now - lastTime) / 1000f, 0.1f);
-                lastTime = now;
-                animTime += dt;
-
+                float dt = Math.min((now - lastMs) / 1000f, 0.1f);
+                lastMs = now;
+                time += dt;
                 update(dt);
                 draw();
             }
         }
 
         private void spawnFish(int w, int h) {
-            float waterTop = h * 0.18f;
-            float waterBottom = h * 0.82f;
-            float depthRange = waterBottom - waterTop;
-
-            int roll = random.nextInt(100);
+            float top = h * 0.22f;
+            float bot = h * 0.82f;
+            float span = bot - top;
+            int r = rng.nextInt(100);
             Species sp;
-            float minDepthRatio, maxDepthRatio, baseSpeed;
+            float minD, maxD, baseSp;
 
-            if (roll < 28) {
-                sp = Species.CLOWNFISH;
-                minDepthRatio = 0.06f;
-                maxDepthRatio = 0.35f;
-                baseSpeed = 120f;
-            } else if (roll < 52) {
-                sp = Species.TUNA;
-                minDepthRatio = 0.25f;
-                maxDepthRatio = 0.65f;
-                baseSpeed = 210f;
-            } else if (roll < 68) {
-                sp = Species.JELLYFISH;
-                minDepthRatio = 0.20f;
-                maxDepthRatio = 0.70f;
-                baseSpeed = 65f;
-            } else if (roll < 82) {
-                sp = Species.PUFFERFISH;
-                minDepthRatio = 0.55f;
-                maxDepthRatio = 0.92f;
-                baseSpeed = 95f;
-            } else if (roll < 92) {
-                sp = Species.GOLDEN_CARP;
-                minDepthRatio = 0.65f;
-                maxDepthRatio = 0.95f;
-                baseSpeed = 165f;
+            if (r < 28) {
+                sp = Species.CLOWNFISH; minD = 0.06f; maxD = 0.34f; baseSp = 115f;
+            } else if (r < 52) {
+                sp = Species.TUNA; minD = 0.25f; maxD = 0.65f; baseSp = 210f;
+            } else if (r < 68) {
+                sp = Species.JELLYFISH; minD = 0.22f; maxD = 0.72f; baseSp = 60f;
+            } else if (r < 82) {
+                sp = Species.PUFFERFISH; minD = 0.55f; maxD = 0.92f; baseSp = 90f;
+            } else if (r < 93) {
+                sp = Species.GOLDEN_CARP; minD = 0.68f; maxD = 0.95f; baseSp = 160f;
             } else {
-                sp = Species.OLD_BOOT;
-                minDepthRatio = 0.82f;
-                maxDepthRatio = 0.96f;
-                baseSpeed = 45f;
+                sp = Species.OLD_BOOT; minD = 0.84f; maxD = 0.96f; baseSp = 45f;
             }
 
-            boolean right = random.nextBoolean();
-            float y = waterTop + depthRange * (minDepthRatio + random.nextFloat() * (maxDepthRatio - minDepthRatio));
-            float x = right ? -sp.size * 2 : w + sp.size * 2;
-            float speed = (baseSpeed + random.nextFloat() * 50f) * (right ? 1 : -1);
-            fishes.add(new Fish(sp, x, y, speed, right));
+            boolean right = rng.nextBoolean();
+            float y = top + span * (minD + rng.nextFloat() * (maxD - minD));
+            float x = right ? -sp.size * 2.5f : w + sp.size * 2.5f;
+            float speed = (baseSp + rng.nextFloat() * 45f) * (right ? 1f : -1f);
+            fishes.add(new Fish(sp, x, y, speed, right, rng.nextFloat() * 6.28f));
         }
 
         private void update(float dt) {
@@ -211,114 +229,143 @@ public class MainActivity extends Activity {
             int h = getHeight();
             if (w == 0 || h == 0) return;
 
-            while (fishes.size() < 11) {
-                spawnFish(w, h);
+            float waterTop = h * 0.22f;
+            float dockTop = h * 0.82f;
+
+            while (fishes.size() < 11) spawnFish(w, h);
+            while (bubbles.size() < 18) {
+                bubbles.add(new Bubble(rng.nextFloat() * w, dockTop - rng.nextFloat() * 40f,
+                    3f + rng.nextFloat() * 6f, 35f + rng.nextFloat() * 55f));
+            }
+
+            Iterator<Bubble> bit = bubbles.iterator();
+            while (bit.hasNext()) {
+                Bubble b = bit.next();
+                b.y -= b.speed * dt;
+                b.x += (float) Math.sin(time * 3f + b.y * 0.05f) * 18f * dt;
+                if (b.y < waterTop + 8f) bit.remove();
+            }
+
+            if (lineCast) {
+                rippleRadius += 45f * dt;
+                if (rippleRadius > 42f) rippleRadius = 6f;
             }
 
             if (sickTimer > 0f) {
                 sickTimer = Math.max(0f, sickTimer - dt);
-                hunger = Math.max(0f, hunger - dt * 3.2f);
-                if (sickTimer == 0f) {
-                    statusText = "You recovered from sickness!";
-                }
+                hunger = Math.max(0f, hunger - dt * 3.0f);
+                if (sickTimer == 0f) status = "Sickness wore off! You feel healthy again.";
             } else {
-                hunger = Math.max(0f, hunger - dt * 1.1f);
+                hunger = Math.max(0f, hunger - dt * 1.0f);
             }
 
-            if (isCooking && cookingSpecies != null) {
-                cookProgress += dt * 0.45f;
-                if (cookProgress >= 1f) {
-                    isCooking = false;
-                    cookProgress = 0f;
-                    cookedBag.add(cookingSpecies);
-                    statusText = "Cooked " + cookingSpecies.label + " ready! Tap EAT.";
-                    playBeep(ToneGenerator.TONE_PROP_ACK, 180);
-                    cookingSpecies = null;
+            if (cooking && cookItem != null) {
+                cookProg += dt * 0.45f;
+                if (cookProg >= 1f) {
+                    cooking = false;
+                    cookProg = 0f;
+                    cookedBag.add(cookItem);
+                    status = "Cooked " + cookItem.label + " is ready!";
+                    playTone(660, 140);
+                    cookItem = null;
                 }
             }
 
             Iterator<Fish> it = fishes.iterator();
             while (it.hasNext()) {
                 Fish f = it.next();
-                if (f == hookedFish) {
-                    f.x = bobberX + (random.nextFloat() - 0.5f) * 16f;
-                    f.y = bobberY + (random.nextFloat() - 0.5f) * 16f;
+                if (f == hooked) {
+                    f.x = bobberX + (rng.nextFloat() - 0.5f) * 16f;
+                    f.y = bobberY + (rng.nextFloat() - 0.5f) * 16f;
                     continue;
                 }
-
                 f.x += f.speed * dt;
-                if (f.type == Species.JELLYFISH) {
-                    f.y += (float) Math.sin(animTime * 4f + f.x * 0.02f) * 35f * dt;
-                }
-
-                if ((f.facingRight && f.x > w + f.type.size * 3) || (!f.facingRight && f.x < -f.type.size * 3)) {
-                    it.remove();
-                    continue;
-                }
-
-                if (lineCast && hookedFish == null) {
-                    float dx = f.x - bobberX;
-                    float dy = f.y - bobberY;
-                    if (Math.hypot(dx, dy) < f.type.size + 32f) {
-                        hookedFish = f;
-                        statusText = "BITE! Tap water to reel in!";
-                        playBeep(ToneGenerator.TONE_PROP_BEEP2, 150);
-                    }
-                }
-            }
-        }
-
-        private void drawSpecies(Canvas c, Fish f) {
-            float s = f.type.size;
-            float dir = f.facingRight ? 1f : -1f;
-            paint.setColor(f.type.color);
-
-            switch (f.type) {
-                case CLOWNFISH:
-                    c.drawOval(f.x - s, f.y - s * 0.55f, f.x + s, f.y + s * 0.55f, paint);
-                    c.drawCircle(f.x - dir * s, f.y, s * 0.35f, paint);
-                    paint.setColor(Color.WHITE);
-                    c.drawRect(f.x - s * 0.15f, f.y - s * 0.5f, f.x + s * 0.15f, f.y + s * 0.5f, paint);
-                    break;
-
-                case TUNA:
-                case GOLDEN_CARP:
-                    c.drawOval(f.x - s * 1.15f, f.y - s * 0.5f, f.x + s * 1.15f, f.y + s * 0.5f, paint);
-                    path.reset();
-path.moveTo(f.x - dir * s * 1.1f, f.y);
-path.lineTo(f.x - dir * s * 1.6f, f.y - s * 0.45f);
-path.lineTo(f.x - dir * s * 1.6f, f.y + s * 0.45f);
-path.close();
-c.drawPath(path, paint);
-break;
-case PUFFERFISH:
-c.drawCircle(f.x, f.y, s * 0.85f, paint);
-paint.setStrokeWidth(4f);
-for (int i = 0; i < 12; i++) {
-double ang = i * Math.PI / 6.0;
-float sx = f.x + (float) Math.cos(ang) * s * 1.08f;
-float sy = f.y + (float) Math.sin(ang) * s * 1.08f;
-c.drawLine(f.x, f.y, sx, sy, paint);
+Use code with caution.
+if (f.type == Species.JELLYFISH) {
+f.y += (float) Math.sin(time * 4f + f.phase) * 32f * dt;
 }
-break;
-case JELLYFISH:
-c.drawArc(f.x - s * 0.8f, f.y - s * 0.8f, f.x + s * 0.8f, f.y + s * 0.4f, 180, 180, true, paint);
+if ((f.right && f.x > w + f.type.size * 3) || (!f.right && f.x < -f.type.size * 3)) {
+it.remove();
+continue;
+}
+if (lineCast && hooked == null) {
+if (Math.hypot(f.x - bobberX, f.y - bobberY) < f.type.size + 32f) {
+hooked = f;
+status = "BITE! Tap water to reel in!";
+playTone(880, 130);
+}
+}
+}
+}
+private void drawFish(Canvas c, Fish f) {
+float s = f.type.size;
+float dir = f.right ? 1f : -1f;
+float wag = (float) Math.sin(time * 10f + f.phase) * 7f;
+if (f.type == Species.JELLYFISH) {
+paint.setShader(new LinearGradient(f.x, f.y - s, f.x, f.y + s * 0.4f,
+f.type.lightColor, f.type.darkColor, Shader.TileMode.CLAMP));
+c.drawArc(f.x - s * 0.85f, f.y - s * 0.85f, f.x + s * 0.85f, f.y + s * 0.4f,
+180, 180, true, paint);
+paint.setShader(null);
+paint.setColor(f.type.lightColor);
 paint.setStrokeWidth(4f);
 for (int t = -2; t <= 2; t++) {
-float tx = f.x + t * s * 0.25f;
-float wave = (float) Math.sin(animTime * 6f + t) * 8f;
-c.drawLine(tx, f.y - s * 0.2f, tx + wave, f.y + s * 0.85f, paint);
+float tx = f.x + t * s * 0.26f;
+float wave = (float) Math.sin(time * 6f + t + f.phase) * 9f;
+c.drawLine(tx, f.y - s * 0.15f, tx + wave, f.y + s * 0.95f, paint);
 }
 return;
-case OLD_BOOT:
-c.drawRect(f.x - s * 0.4f, f.y - s * 0.7f, f.x + s * 0.2f, f.y + s * 0.4f, paint);
-c.drawRect(f.x - s * 0.4f, f.y + s * 0.1f, f.x + s * 0.8f, f.y + s * 0.5f, paint);
+}
+if (f.type == Species.OLD_BOOT) {
+paint.setColor(f.type.darkColor);
+c.drawRoundRect(f.x - s * 0.45f, f.y - s * 0.7f, f.x + s * 0.25f, f.y + s * 0.45f, 8f, 8f, paint);
+paint.setColor(f.type.lightColor);
+c.drawRoundRect(f.x - s * 0.45f, f.y + s * 0.05f, f.x + s * 0.85f, f.y + s * 0.5f, 10f, 10f, paint);
 return;
 }
+if (f.type == Species.PUFFERFISH) {
+paint.setColor(f.type.darkColor);
+paint.setStrokeWidth(4.5f);
+for (int i = 0; i < 14; i++) {
+double a = i * Math.PI / 7.0 + Math.sin(time * 3f) * 0.05;
+c.drawLine(f.x, f.y, f.x + (float) Math.cos(a) * s * 1.15f,
+f.y + (float) Math.sin(a) * s * 1.15f, paint);
+}
+paint.setShader(new RadialGradient(f.x - s * 0.2f, f.y - s * 0.2f, s,
+f.type.lightColor, f.type.darkColor, Shader.TileMode.CLAMP));
+c.drawCircle(f.x, f.y, s * 0.88f, paint);
+paint.setShader(null);
+} else {
+// Tail fin
+paint.setColor(f.type.darkColor);
+path.reset();
+path.moveTo(f.x - dir * s * 0.9f, f.y);
+path.lineTo(f.x - dir * s * 1.55f, f.y - s * 0.48f + wag);
+path.lineTo(f.x - dir * s * 1.55f, f.y + s * 0.48f + wag);
+path.close();
+c.drawPath(path, paint);
+// Top dorsal fin
+path.reset();
+path.moveTo(f.x - dir * s * 0.2f, f.y - s * 0.45f);
+path.lineTo(f.x - dir * s * 0.6f, f.y - s * 0.82f);
+path.lineTo(f.x + dir * s * 0.25f, f.y - s * 0.45f);
+path.close();
+c.drawPath(path, paint);
+// Shaded body
+paint.setShader(new LinearGradient(f.x, f.y - s * 0.55f, f.x, f.y + s * 0.55f,
+f.type.lightColor, f.type.darkColor, Shader.TileMode.CLAMP));
+c.drawOval(f.x - s * 1.1f, f.y - s * 0.55f, f.x + s * 1.1f, f.y + s * 0.55f, paint);
+paint.setShader(null);
+if (f.type == Species.CLOWNFISH) {
 paint.setColor(Color.WHITE);
-c.drawCircle(f.x + dir * s * 0.45f, f.y - s * 0.15f, 7f, paint);
+c.drawRect(f.x - s * 0.14f, f.y - s * 0.52f, f.x + s * 0.14f, f.y + s * 0.52f, paint);
+}
+}
+// Eye
+paint.setColor(Color.WHITE);
+c.drawCircle(f.x + dir * s * 0.52f, f.y - s * 0.14f, 7.5f, paint);
 paint.setColor(Color.BLACK);
-c.drawCircle(f.x + dir * s * 0.5f, f.y - s * 0.15f, 3.5f, paint);
+c.drawCircle(f.x + dir * s * 0.57f, f.y - s * 0.14f, 3.8f, paint);
 }
 private void draw() {
 if (!holder.getSurface().isValid()) return;
@@ -326,134 +373,173 @@ Canvas c = holder.lockCanvas();
 if (c == null) return;
 int w = c.getWidth();
 int h = c.getHeight();
-float waterTop = h * 0.18f;
-float dockBottom = h * 0.83f;
+float hudH = 115f;
+float waterTop = h * 0.22f;
+float dockTop = h * 0.82f;
 c.save();
 if (sickTimer > 0f) {
-float wobble = (float) Math.sin(animTime * 7f) * 10f;
-c.translate(wobble, (float) Math.cos(animTime * 5f) * 5f);
+c.translate((float) Math.sin(time * 7f) * 9f, (float) Math.cos(time * 5f) * 4f);
 }
 // Sky
-c.drawColor(Color.parseColor("#81D4FA"));
-// Deep Ocean Gradient
-paint.setShader(new LinearGradient(
-0, waterTop, 0, dockBottom,
-Color.parseColor("#29B6F6"),
-Color.parseColor("#011F4B"),
-Shader.TileMode.CLAMP));
-c.drawRect(0, waterTop, w, dockBottom, paint);
+paint.setShader(new LinearGradient(0, hudH, 0, waterTop,
+0xFF29B6F6, 0xFFB3E5FC, Shader.TileMode.CLAMP));
+c.drawRect(0, hudH, w, waterTop, paint);
 paint.setShader(null);
-// Depth Zone Labels
-paint.setColor(Color.argb(90, 255, 255, 255));
-paint.setTextSize(24f);
-c.drawText("SHALLOW (Clownfish)", 24f, waterTop + 36f, paint);
-c.drawText("MID-DEPTH (Tuna / Jellyfish)", 24f, waterTop + (dockBottom - waterTop) * 0.5f, paint);
-c.drawText("DEEP ABYSS (Golden Carp / Pufferfish / Boots)", 24f, dockBottom - 18f, paint);
-// Wooden Dock & Campfire Ground
-paint.setColor(Color.parseColor("#4E342E"));
-c.drawRect(0, dockBottom, w, h, paint);
+// Sun
+paint.setColor(0xFFFFEE58);
+c.drawCircle(w - 110f, hudH + 42f, 36f, paint);
+// Deep Ocean Gradient
+paint.setShader(new LinearGradient(0, waterTop, 0, dockTop,
+0xFF039BE5, 0xFF011627, Shader.TileMode.CLAMP));
+c.drawRect(0, waterTop, w, dockTop, paint);
+paint.setShader(null);
+// Animated Seaweed along seabed
+paint.setColor(0xFF1B5E20);
+paint.setStrokeWidth(10f);
+for (int i = 1; i <= 9; i++) {
+float sx = (w / 10f) * i;
+float sway = (float) Math.sin(time * 2.5f + i) * 16f;
+c.drawLine(sx, dockTop, sx + sway, dockTop - 75f, paint);
+}
+// Rising Bubbles
+paint.setColor(Color.argb(95, 225, 245, 254));
+for (Bubble b : bubbles) {
+c.drawCircle(b.x, b.y, b.r, paint);
+}
+// Depth Labels
+paint.setColor(Color.argb(85, 255, 255, 255));
+paint.setTextSize(22f);
+c.drawText("SHALLOW REEF (Clownfish)", 24f, waterTop + 30f, paint);
+c.drawText("MID OCEAN (Blue Tuna / Jellyfish)", 24f, waterTop + (dockTop - waterTop) * 0.5f, paint);
+c.drawText("DEEP ABYSS (Golden Carp / Pufferfish / Boots)", 24f, dockTop - 16f, paint);
+// Wooden Pier & Fisherman
+paint.setColor(0xFF3E2723);
+c.drawRect(0, dockTop, w, h, paint);
+paint.setColor(0xFF5D4037);
+c.drawRect(0, dockTop, w, dockTop + 16f, paint);
+float rodTipX = w * 0.52f;
+float rodTipY = dockTop - 52f;
+// Fisherman silhouette
+paint.setColor(0xFFFFCC80);
+c.drawCircle(w * 0.45f, dockTop - 36f, 14f, paint);
+paint.setColor(0xFFD84315);
+c.drawRect(w * 0.44f, dockTop - 22f, w * 0.46f, dockTop, paint);
+// Fishing rod
+paint.setColor(0xFF8D6E63);
+paint.setStrokeWidth(5f);
+c.drawLine(w * 0.46f, dockTop - 16f, rodTipX, rodTipY, paint);
 // Campfire & Skillet
-float fireX = w * 0.14f;
-float fireY = dockBottom + (h - dockBottom) * 0.58f;
-paint.setColor(Color.parseColor("#FF5722"));
-c.drawCircle(fireX, fireY, 32f, paint);
-paint.setColor(Color.parseColor("#FFC107"));
-c.drawCircle(fireX, fireY + 5f, 18f, paint);
+float fireX = w * 0.11f;
+float fireY = dockTop + (h - dockTop) * 0.58f;
+paint.setColor(0xFFFF5722);
+c.drawCircle(fireX, fireY, 30f + (float) Math.sin(time * 15f) * 3f, paint);
+paint.setColor(0xFFFFC107);
+c.drawCircle(fireX, fireY + 4f, 17f, paint);
 paint.setColor(Color.DKGRAY);
-c.drawCircle(fireX, fireY - 26f, 30f, paint);
-if (isCooking && cookingSpecies != null) {
-paint.setColor(cookingSpecies.color);
-c.drawOval(fireX - 20f, fireY - 38f, fireX + 20f, fireY - 14f, paint);
+c.drawCircle(fireX, fireY - 24f, 28f, paint);
+if (cooking && cookItem != null) {
+paint.setColor(cookItem.lightColor);
+c.drawOval(fireX - 18f, fireY - 34f, fireX + 18f, fireY - 14f, paint);
 paint.setColor(Color.BLACK);
-c.drawRect(fireX - 45f, fireY - 74f, fireX + 45f, fireY - 58f, paint);
+c.drawRect(fireX - 42f, fireY - 68f, fireX + 42f, fireY - 54f, paint);
 paint.setColor(Color.GREEN);
-c.drawRect(fireX - 43f, fireY - 72f, fireX - 43f + 86f * cookProgress, fireY - 60f, paint);
+c.drawRect(fireX - 40f, fireY - 66f, fireX - 40f + 80f * cookProg, fireY - 56f, paint);
 }
 // Swim Fish
-for (Fish f : fishes) {
-drawSpecies(c, f);
-}
-// Fishing Line & Bobber
+for (Fish f : fishes) drawFish(c, f);
+// Line, Ripple & Bobber
 if (lineCast) {
 paint.setColor(Color.WHITE);
-paint.setStrokeWidth(3.5f);
-c.drawLine(w * 0.5f, dockBottom, bobberX, bobberY, paint);
-paint.setColor(hookedFish != null ? Color.YELLOW : Color.RED);
-c.drawCircle(bobberX, bobberY, 16f, paint);
-if (hookedFish != null) {
+paint.setStrokeWidth(3f);
+c.drawLine(rodTipX, rodTipY, bobberX, bobberY, paint);
+paint.setStyle(Paint.Style.STROKE);
+paint.setColor(Color.argb(140, 255, 255, 255));
+c.drawCircle(bobberX, bobberY, rippleRadius, paint);
+paint.setStyle(Paint.Style.FILL);
+paint.setColor(hooked != null ? Color.YELLOW : Color.RED);
+c.drawCircle(bobberX, bobberY, 14f, paint);
+if (hooked != null) {
 paint.setColor(Color.YELLOW);
-paint.setTextSize(44f);
-c.drawText("!", bobberX - 8f, bobberY - 24f, paint);
+paint.setTextSize(42f);
+c.drawText("!", bobberX - 7f, bobberY - 22f, paint);
 }
 }
 c.restore();
-// Sickness Poison Tint Overlay
 if (sickTimer > 0f) {
-paint.setColor(Color.argb(65, 76, 175, 80));
+paint.setColor(Color.argb(60, 76, 175, 80));
 c.drawRect(0, 0, w, h, paint);
 }
-// HUD Top Bar
-paint.setColor(Color.argb(185, 0, 0, 0));
-c.drawRect(0, 0, w, waterTop, paint);
+// Clean Non-Overlapping Top HUD
+paint.setColor(0xFF102027);
+c.drawRect(0, 0, w, hudH, paint);
 paint.setColor(Color.WHITE);
-paint.setTextSize(30f);
-String nextRaw = rawBag.isEmpty() ? "None" : rawBag.get(0).label;
-String nextCooked = cookedBag.isEmpty() ? "None" : cookedBag.get(0).label;
-c.drawText("Score: " + score + "   Next Raw: " + nextRaw + " (" + rawBag.size() + ")   Next Cooked: " + nextCooked + " (" + cookedBag.size() + ")", 24f, 42f, paint);
-// Hunger Bar
-c.drawText("Hunger:", 24f, 86f, paint);
+paint.setTextSize(28f);
+String nextR = rawBag.isEmpty() ? "Empty" : rawBag.get(0).label;
+String nextC = cookedBag.isEmpty() ? "Empty" : cookedBag.get(0).label;
+c.drawText("Score: " + score + "   Raw Bag (" + rawBag.size() + "): " + nextR
++ "   Cooked (" + cookedBag.size() + "): " + nextC, 24f, 38f, paint);
+c.drawText("Hunger:", 24f, 80f, paint);
 paint.setColor(Color.DKGRAY);
-c.drawRect(145f, 62f, 380f, 90f, paint);
-paint.setColor(hunger > 30f ? Color.parseColor("#66BB6A") : Color.RED);
-c.drawRect(147f, 64f, 147f + 231f * (hunger / 100f), 88f, paint);
-// Sickness Countdown Timer
+c.drawRect(135f, 58f, 355f, 84f, paint);
+paint.setColor(hunger > 30f ? 0xFF66BB6A : Color.RED);
+c.drawRect(137f, 60f, 137f + 216f * (hunger / 100f), 82f, paint);
 if (sickTimer > 0f) {
 int mins = (int) (sickTimer / 60);
 int secs = (int) (sickTimer % 60);
-paint.setColor(Color.parseColor("#76FF03"));
-String timerStr = String.format(Locale.US, "SICK (%s): %02d:%02d", sickReason, mins, secs);
-c.drawText(timerStr, 410f, 86f, paint);
+paint.setColor(0xFF76FF03);
+c.drawText(String.format(Locale.US, "SICK (%s): %02d:%02d", sickReason, mins, secs),
+380f, 80f, paint);
 }
-// Status Banner
-paint.setColor(Color.parseColor("#FFF59D"));
-paint.setTextSize(28f);
-c.drawText(statusText, 24f, waterTop - 14f, paint);
-// Bottom Dock Buttons
-float btnW = 280f;
-float btnH = 74f;
-float btnY = dockBottom + (h - dockBottom - btnH) / 2f;
-cookBtn.set(w * 0.30f, btnY, w * 0.30f + btnW, btnY + btnH);
-paint.setColor(!rawBag.isEmpty() && !isCooking ? Color.parseColor("#EF6C00") : Color.GRAY);
-c.drawRoundRect(cookBtn, 16f, 16f, paint);
+paint.setColor(0xFFFFF59D);
+paint.setTextSize(25f);
+c.drawText(status, 24f, 108f, paint);
+// 3 Dock Action Buttons: COOK, TOSS, EAT
+float btnH = 68f;
+float btnY = dockTop + (h - dockTop - btnH) / 2f;
+cookBtn.set(w * 0.24f, btnY, w * 0.47f, btnY + btnH);
+paint.setColor(!rawBag.isEmpty() && !cooking ? 0xFFEF6C00 : Color.GRAY);
+c.drawRoundRect(cookBtn, 14f, 14f, paint);
 paint.setColor(Color.WHITE);
-paint.setTextSize(26f);
-String cookLabel = rawBag.isEmpty() ? "COOK (0)" : "COOK: " + rawBag.get(0).label;
-c.drawText(cookLabel, cookBtn.left + 20f, cookBtn.centerY() + 9f, paint);
-eatBtn.set(w * 0.64f, btnY, w * 0.64f + btnW, btnY + btnH);
-paint.setColor(!cookedBag.isEmpty() ? Color.parseColor("#2E7D32") : Color.GRAY);
-c.drawRoundRect(eatBtn, 16f, 16f, paint);
+paint.setTextSize(24f);
+c.drawText("COOK (" + rawBag.size() + ")", cookBtn.left + 24f, cookBtn.centerY() + 8f, paint);
+tossBtn.set(w * 0.50f, btnY, w * 0.70f, btnY + btnH);
+paint.setColor(!rawBag.isEmpty() ? 0xFFC62828 : Color.GRAY);
+c.drawRoundRect(tossBtn, 14f, 14f, paint);
 paint.setColor(Color.WHITE);
-String eatLabel = cookedBag.isEmpty() ? "EAT (0)" : "EAT: " + cookedBag.get(0).label;
-c.drawText(eatLabel, eatBtn.left + 20f, eatBtn.centerY() + 9f, paint);
+c.drawText("TOSS RAW", tossBtn.left + 20f, tossBtn.centerY() + 8f, paint);
+eatBtn.set(w * 0.73f, btnY, w * 0.96f, btnY + btnH);
+paint.setColor(!cookedBag.isEmpty() ? 0xFF2E7D32 : Color.GRAY);
+c.drawRoundRect(eatBtn, 14f, 14f, paint);
+paint.setColor(Color.WHITE);
+c.drawText("EAT (" + cookedBag.size() + ")", eatBtn.left + 28f, eatBtn.centerY() + 8f, paint);
 holder.unlockCanvasAndPost(c);
 }
 @Override
-public boolean onTouchEvent(MotionEvent event) {
-if (event.getAction() != MotionEvent.ACTION_DOWN) return true;
-float x = event.getX();
-float y = event.getY();
-float waterTop = getHeight() * 0.18f;
-float dockBottom = getHeight() * 0.83f;
+public boolean onTouchEvent(MotionEvent ev) {
+if (ev.getAction() != MotionEvent.ACTION_DOWN) return true;
+float x = ev.getX();
+float y = ev.getY();
+float waterTop = getHeight() * 0.22f;
+float dockTop = getHeight() * 0.82f;
 if (cookBtn.contains(x, y)) {
-if (!rawBag.isEmpty() && !isCooking) {
-cookingSpecies = rawBag.remove(0);
-isCooking = true;
-cookProgress = 0f;
-statusText = "Cooking " + cookingSpecies.label + "...";
-} else if (isCooking) {
-statusText = "Skillet is busy!";
+if (!rawBag.isEmpty() && !cooking) {
+cookItem = rawBag.remove(0);
+cooking = true;
+cookProg = 0f;
+status = "Frying " + cookItem.label + " on the campfire...";
+playTone(330, 100);
 } else {
-statusText = "Catch something first!";
+status = cooking ? "Skillet is busy!" : "Catch a fish first!";
+}
+return true;
+}
+if (tossBtn.contains(x, y)) {
+if (!rawBag.isEmpty()) {
+Species tossed = rawBag.remove(0);
+status = "Tossed " + tossed.label + " back into the ocean.";
+playTone(260, 90);
+} else {
+status = "Nothing in your raw bag to toss!";
 }
 return true;
 }
@@ -463,38 +549,39 @@ Species meal = cookedBag.remove(0);
 score += meal.points;
 if (meal.safe) {
 hunger = Math.min(100f, hunger + meal.hungerGain);
-statusText = "Ate " + meal.label + "! +" + meal.points + " pts";
-playBeep(ToneGenerator.TONE_PROP_BEEP, 120);
+status = "Ate " + meal.label + "! +" + meal.points + " pts";
+playTone(580, 140);
 } else {
 sickTimer = Math.max(sickTimer, meal.sickSeconds);
 sickReason = meal.label;
 int mins = (int) (meal.sickSeconds / 60);
-statusText = "POISONED by " + meal.label + "! Sick for " + mins + " min!";
-playBeep(ToneGenerator.TONE_CDMA_ABBR_ALERT, 400);
+status = "POISONED by " + meal.label + "! Sick for " + mins + " min!";
+playTone(160, 350);
 }
 } else {
-statusText = "Nothing cooked to eat!";
+status = "Nothing cooked to eat!";
 }
 return true;
 }
-if (y >= waterTop && y <= dockBottom) {
+if (y >= waterTop && y <= dockTop) {
 if (!lineCast) {
 lineCast = true;
 bobberX = x;
 bobberY = y;
-hookedFish = null;
-statusText = "Line cast! Waiting for a bite...";
-playBeep(ToneGenerator.TONE_PROP_PROMPT, 80);
+rippleRadius = 6f;
+hooked = null;
+status = "Bobber dropped! Wait for a bite...";
+playTone(440, 80);
 } else {
-if (hookedFish != null) {
-Species caught = hookedFish.type;
-fishes.remove(hookedFish);
-hookedFish = null;
+if (hooked != null) {
+Species caught = hooked.type;
+fishes.remove(hooked);
+hooked = null;
 rawBag.add(caught);
-statusText = "Caught a " + caught.label + "! Tap COOK.";
-playBeep(ToneGenerator.TONE_PROP_ACK, 150);
+status = "Caught " + caught.label + "! Tap COOK or TOSS RAW.";
+playTone(740, 140);
 } else {
-statusText = "Reeled in empty!";
+status = "Reeled in empty!";
 }
 lineCast = false;
 }
