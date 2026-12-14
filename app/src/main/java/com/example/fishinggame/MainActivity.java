@@ -285,7 +285,6 @@ public class MainActivity extends Activity {
                 case GOLDEN_CARP:
                     c.drawOval(f.x - s * 1.15f, f.y - s * 0.5f, f.x + s * 1.15f, f.y + s * 0.5f, paint);
                     path.reset();
-Use code with caution.
 path.moveTo(f.x - dir * s * 1.1f, f.y);
 path.lineTo(f.x - dir * s * 1.6f, f.y - s * 0.45f);
 path.lineTo(f.x - dir * s * 1.6f, f.y + s * 0.45f);
