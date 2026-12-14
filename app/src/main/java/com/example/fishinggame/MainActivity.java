@@ -335,7 +335,6 @@ f.type.lightColor, f.type.darkColor, Shader.TileMode.CLAMP));
 c.drawCircle(f.x, f.y, s * 0.88f, paint);
 paint.setShader(null);
 } else {
-// Tail fin
 paint.setColor(f.type.darkColor);
 path.reset();
 path.moveTo(f.x - dir * s * 0.9f, f.y);
@@ -343,14 +342,12 @@ path.lineTo(f.x - dir * s * 1.55f, f.y - s * 0.48f + wag);
 path.lineTo(f.x - dir * s * 1.55f, f.y + s * 0.48f + wag);
 path.close();
 c.drawPath(path, paint);
-// Top dorsal fin
 path.reset();
 path.moveTo(f.x - dir * s * 0.2f, f.y - s * 0.45f);
 path.lineTo(f.x - dir * s * 0.6f, f.y - s * 0.82f);
 path.lineTo(f.x + dir * s * 0.25f, f.y - s * 0.45f);
 path.close();
 c.drawPath(path, paint);
-// Shaded body
 paint.setShader(new LinearGradient(f.x, f.y - s * 0.55f, f.x, f.y + s * 0.55f,
 f.type.lightColor, f.type.darkColor, Shader.TileMode.CLAMP));
 c.drawOval(f.x - s * 1.1f, f.y - s * 0.55f, f.x + s * 1.1f, f.y + s * 0.55f, paint);
@@ -360,7 +357,6 @@ paint.setColor(Color.WHITE);
 c.drawRect(f.x - s * 0.14f, f.y - s * 0.52f, f.x + s * 0.14f, f.y + s * 0.52f, paint);
 }
 }
-// Eye
 paint.setColor(Color.WHITE);
 c.drawCircle(f.x + dir * s * 0.52f, f.y - s * 0.14f, 7.5f, paint);
 paint.setColor(Color.BLACK);
@@ -379,20 +375,16 @@ c.save();
 if (sickTimer > 0f) {
 c.translate((float) Math.sin(time * 7f) * 9f, (float) Math.cos(time * 5f) * 4f);
 }
-// Sky
 paint.setShader(new LinearGradient(0, hudH, 0, waterTop,
 0xFF29B6F6, 0xFFB3E5FC, Shader.TileMode.CLAMP));
 c.drawRect(0, hudH, w, waterTop, paint);
 paint.setShader(null);
-// Sun
 paint.setColor(0xFFFFEE58);
 c.drawCircle(w - 110f, hudH + 42f, 36f, paint);
-// Deep Ocean Gradient
 paint.setShader(new LinearGradient(0, waterTop, 0, dockTop,
 0xFF039BE5, 0xFF011627, Shader.TileMode.CLAMP));
 c.drawRect(0, waterTop, w, dockTop, paint);
 paint.setShader(null);
-// Animated Seaweed along seabed
 paint.setColor(0xFF1B5E20);
 paint.setStrokeWidth(10f);
 for (int i = 1; i <= 9; i++) {
@@ -400,34 +392,28 @@ float sx = (w / 10f) * i;
 float sway = (float) Math.sin(time * 2.5f + i) * 16f;
 c.drawLine(sx, dockTop, sx + sway, dockTop - 75f, paint);
 }
-// Rising Bubbles
 paint.setColor(Color.argb(95, 225, 245, 254));
 for (Bubble b : bubbles) {
 c.drawCircle(b.x, b.y, b.r, paint);
 }
-// Depth Labels
 paint.setColor(Color.argb(85, 255, 255, 255));
 paint.setTextSize(22f);
 c.drawText("SHALLOW REEF (Clownfish)", 24f, waterTop + 30f, paint);
 c.drawText("MID OCEAN (Blue Tuna / Jellyfish)", 24f, waterTop + (dockTop - waterTop) * 0.5f, paint);
 c.drawText("DEEP ABYSS (Golden Carp / Pufferfish / Boots)", 24f, dockTop - 16f, paint);
-// Wooden Pier & Fisherman
 paint.setColor(0xFF3E2723);
 c.drawRect(0, dockTop, w, h, paint);
 paint.setColor(0xFF5D4037);
 c.drawRect(0, dockTop, w, dockTop + 16f, paint);
 float rodTipX = w * 0.52f;
 float rodTipY = dockTop - 52f;
-// Fisherman silhouette
 paint.setColor(0xFFFFCC80);
 c.drawCircle(w * 0.45f, dockTop - 36f, 14f, paint);
 paint.setColor(0xFFD84315);
 c.drawRect(w * 0.44f, dockTop - 22f, w * 0.46f, dockTop, paint);
-// Fishing rod
 paint.setColor(0xFF8D6E63);
 paint.setStrokeWidth(5f);
 c.drawLine(w * 0.46f, dockTop - 16f, rodTipX, rodTipY, paint);
-// Campfire & Skillet
 float fireX = w * 0.11f;
 float fireY = dockTop + (h - dockTop) * 0.58f;
 paint.setColor(0xFFFF5722);
@@ -444,9 +430,7 @@ c.drawRect(fireX - 42f, fireY - 68f, fireX + 42f, fireY - 54f, paint);
 paint.setColor(Color.GREEN);
 c.drawRect(fireX - 40f, fireY - 66f, fireX - 40f + 80f * cookProg, fireY - 56f, paint);
 }
-// Swim Fish
 for (Fish f : fishes) drawFish(c, f);
-// Line, Ripple & Bobber
 if (lineCast) {
 paint.setColor(Color.WHITE);
 paint.setStrokeWidth(3f);
@@ -468,7 +452,6 @@ if (sickTimer > 0f) {
 paint.setColor(Color.argb(60, 76, 175, 80));
 c.drawRect(0, 0, w, h, paint);
 }
-// Clean Non-Overlapping Top HUD
 paint.setColor(0xFF102027);
 c.drawRect(0, 0, w, hudH, paint);
 paint.setColor(Color.WHITE);
@@ -492,7 +475,6 @@ c.drawText(String.format(Locale.US, "SICK (%s): %02d:%02d", sickReason, mins, se
 paint.setColor(0xFFFFF59D);
 paint.setTextSize(25f);
 c.drawText(status, 24f, 108f, paint);
-// 3 Dock Action Buttons: COOK, TOSS, EAT
 float btnH = 68f;
 float btnY = dockTop + (h - dockTop - btnH) / 2f;
 cookBtn.set(w * 0.24f, btnY, w * 0.47f, btnY + btnH);
@@ -551,10 +533,22 @@ hunger = Math.min(100f, hunger + meal.hungerGain);
 status = "Ate " + meal.label + "! +" + meal.points + " pts";
 playTone(580, 140);
 } else {
-sickTimer = Math.max(sickTimer, meal.sickSeconds);
+if (sickTimer > 0f && sickReason.equals(meal.label)) {
+sickTimer *= 2f;
+int mins = (int) (sickTimer / 60);
+int secs = (int) (sickTimer % 60);
+status = String.format(Locale.US, "DOUBLE POISON (%s)! Timer: %02d:%02d!", meal.label, mins, secs);
+} else if (sickTimer > 0f) {
+sickTimer += meal.sickSeconds;
+sickReason = meal.label;
+int mins = (int) (sickTimer / 60);
+status = "EXTRA POISON! Timer stacked to " + mins + " min!";
+} else {
+sickTimer = meal.sickSeconds;
 sickReason = meal.label;
 int mins = (int) (meal.sickSeconds / 60);
 status = "POISONED by " + meal.label + "! Sick for " + mins + " min!";
+}
 playTone(160, 350);
 }
 } else {
@@ -576,7 +570,7 @@ if (hooked != null) {
 Species caught = hooked.type;
 fishes.remove(hooked);
 hooked = null;
-rawBag.add(caught);
+r    awBag.add(caught);
 status = "Caught " + caught.label + "! Tap COOK or TOSS RAW.";
 playTone(740, 140);
 } else {
