@@ -280,7 +280,6 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 f.x += f.speed * dt;
-Use code with caution.
 if (f.type == Species.JELLYFISH) {
 f.y += (float) Math.sin(time * 4f + f.phase) * 32f * dt;
 }
