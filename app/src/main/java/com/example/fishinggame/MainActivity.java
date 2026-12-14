@@ -570,7 +570,7 @@ if (hooked != null) {
 Species caught = hooked.type;
 fishes.remove(hooked);
 hooked = null;
-r    awBag.add(caught);
+rawBag.add(caught);
 status = "Caught " + caught.label + "! Tap COOK or TOSS RAW.";
 playTone(740, 140);
 } else {
